@@ -2,15 +2,23 @@ package main
 
 import (
 	"encoding/json"
-	"fmt"
 	"io"
-	"log"
 	"net/http"
 	"os"
+	"strings"
 	"time"
 
 	"github.com/joho/godotenv"
 )
+
+var logger = NewColoredLogger("", nil)
+
+var ignoredPaths = []string{
+	"/.well-known/",
+	"/favicon.ico",
+	"/robots.txt",
+	"/sitemap.xml",
+}
 
 func main() {
 	err := godotenv.Load()
@@ -18,22 +26,39 @@ func main() {
 		logger.Error("Error loading .env file: %v", err)
 		// Don't exit in production, just log the error
 	}
-	router := http.NewServeMux()
-
-	router.HandleFunc("/", handleIndex)
-	router.HandleFunc("/contact-request", handleContactRequest)
-
-	// Use the embedded static file handler
-	router.Handle("/public/", http.StripPrefix("/public/", serveStaticFiles()))
-
-	// Get port from environment variable or use default
 	port := os.Getenv("PORT")
 	if port == "" {
 		port = "8080"
 	}
 
+	router := &exactPathMux{
+		mux: http.NewServeMux(),
+	}
+
+	router.mux.HandleFunc("/", handleIndex)
+	router.mux.HandleFunc("/contact-request", handleContactRequest)
+	router.mux.Handle("/public/", http.StripPrefix("/public/", serveStaticFiles()))
+
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if shouldIgnorePath(r.URL.Path) {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+
+		h, pattern := router.pathHandler(r)
+
+		if pattern == "" || !router.isExactMatch(r.URL.Path, pattern) {
+			logger.Warning("404 Not Found: %s %s", r.Method, r.URL.Path)
+			w.WriteHeader(http.StatusNotFound)
+			w.Write([]byte("404 - Page Not Found"))
+			return
+		}
+
+		h.ServeHTTP(w, r)
+	})
+
 	logger.Info("Server starting on :%s", port)
-	logger.Error("%v", http.ListenAndServe(":"+port, router))
+	logger.Error("%v", http.ListenAndServe(":"+port, handler))
 }
 
 func handleIndex(w http.ResponseWriter, r *http.Request) {
@@ -90,47 +115,26 @@ func handleContactRequest(w http.ResponseWriter, r *http.Request) {
 	w.Write([]byte(`{"status":"ok"}`))
 }
 
-const (
-	colorReset  = "\033[0m"
-	colorRed    = "\033[31m"
-	colorGreen  = "\033[32m"
-	colorYellow = "\033[33m"
-	colorBlue   = "\033[34m"
-	colorPurple = "\033[35m"
-	colorCyan   = "\033[36m"
-)
-
-const (
-	INFO    = "INFO"
-	WARNING = "WARNING"
-	ERROR   = "ERROR"
-	DEBUG   = "DEBUG"
-)
-
-type ColoredLogger struct {
-	*log.Logger
+type exactPathMux struct {
+	mux *http.ServeMux
 }
 
-func NewColoredLogger(prefix string) *ColoredLogger {
-	return &ColoredLogger{
-		Logger: log.New(os.Stdout, prefix, log.Ltime),
+func (m *exactPathMux) pathHandler(r *http.Request) (h http.Handler, pattern string) {
+	return m.mux.Handler(r)
+}
+
+func (m *exactPathMux) isExactMatch(path, pattern string) bool {
+	if pattern == "/public/" {
+		return strings.HasPrefix(path, pattern)
 	}
+	return path == pattern
 }
 
-func (l *ColoredLogger) Info(format string, v ...interface{}) {
-	l.Printf("%s[%s]%s %s", colorGreen, INFO, colorReset, fmt.Sprintf(format, v...))
+func shouldIgnorePath(path string) bool {
+	for _, ignored := range ignoredPaths {
+		if strings.HasPrefix(path, ignored) {
+			return true
+		}
+	}
+	return false
 }
-
-func (l *ColoredLogger) Warning(format string, v ...interface{}) {
-	l.Printf("%s[%s]%s %s", colorYellow, WARNING, colorReset, fmt.Sprintf(format, v...))
-}
-
-func (l *ColoredLogger) Error(format string, v ...interface{}) {
-	l.Printf("%s[%s]%s %s", colorRed, ERROR, colorReset, fmt.Sprintf(format, v...))
-}
-
-func (l *ColoredLogger) Debug(format string, v ...interface{}) {
-	l.Printf("%s[%s]%s %s", colorBlue, DEBUG, colorReset, fmt.Sprintf(format, v...))
-}
-
-var logger = NewColoredLogger("")

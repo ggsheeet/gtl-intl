@@ -506,3 +506,7 @@ body:has(dialog[open]) {
   -moz-box-shadow: 0.063rem 0.125rem 0.5rem 0.063rem var(--clr-shadow);
   box-shadow: 0.063rem 0.125rem 0.5rem 0.063rem var(--clr-shadow);
 }
+
+/* * {
+  border: 1px solid blue !important;
+} */
